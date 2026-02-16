@@ -1,0 +1,4 @@
+(fp_lib_table
+  (version 7)
+  (lib (name "webench")(type "KiCad")(uri "/Users/hughp/Documents/webench-to-kicad/webench.pretty")(options "")(descr "WEBENCH custom footprints"))
+)

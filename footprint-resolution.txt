@@ -1,0 +1,161 @@
+FOOTPRINT RESOLUTION — DESIGN NOTES
+=====================================
+Date: 2026-02-16
+Applies to: webench_to_kicad.py (v1.1)
+
+
+PROBLEM
+-------
+3 of 22 components failed when importing to PCBnew because their footprints
+did not exist in KiCad 8's standard libraries:
+
+  U1  (TPS40345DRCR)   was: Package_SON:VSON-10-1EP_3x3mm_P0.5mm_EP1.65x2.13mm
+  M1  (CSD17575Q3)     was: Package_SON:Texas_DQG0008A
+  M2  (CSD17577Q3A)    was: Package_SON:Texas_DNH0008A
+
+Additionally, the MOSFETs had a deeper pin-mapping safety issue (see below).
+
+
+FIX APPLIED
+-----------
+
+### U1 — TPS40345 (safe remapping)
+
+The standard KiCad footprint "Package_SON:Texas_DRC0010J" matches the
+TPS40345 DRC package exactly:
+
+  - 11 numbered pads (1-10 signal + 11 exposed thermal pad)
+  - Pads 1-5 on the left side (x = -1.4mm)
+  - Pads 6-10 on the right side (x = +1.4mm)
+  - Pad 11 at center (0, 0) — exposed pad
+  - 0.5mm pitch between consecutive pads
+
+The custom TPS40345 schematic symbol already has pins 1-11 matching the
+physical package pin numbering. No remapping needed — just point to the
+correct footprint.
+
+  New footprint: Package_SON:Texas_DRC0010J
+
+
+### M1/M2 — MOSFET Pin Mismatch (CRITICAL)
+
+This was NOT just a missing-footprint problem. It was a pin mapping conflict
+that would have caused a dead board.
+
+The schematic symbol is Device:Q_NMOS_GDS with 3 pins:
+  Pin 1 = Gate
+  Pin 2 = Drain
+  Pin 3 = Source
+
+The physical CSD17575Q3 / CSD17577Q3A packages (SON 3.3x3.3mm, 8-pin) have:
+  Pins 1-3 = Source
+  Pin 4    = Gate
+  Pins 5-7 = Drain
+  Pin 8    = Source
+  EP       = Drain
+
+If we had used a standard 8-pin NexFET footprint, KiCad would connect:
+  Symbol pin 1 (Gate) --> Footprint pad 1 (Source)  = SHORT CIRCUIT
+  Symbol pin 2 (Drain) --> Footprint pad 2 (Source) = SHORT CIRCUIT
+  Symbol pin 3 (Source) --> Footprint pad 3 (Source) = only correct one
+
+The solution: generate custom 3-pad footprints where pad numbering matches
+the 3-pin Q_NMOS_GDS symbol:
+
+  Pad 1 (Gate)   = single pad at physical pin 4 position (-1.55mm, 0.75mm)
+  Pad 2 (Drain)  = large combined pad covering pins 5-7 + exposed pad
+  Pad 3 (Source) = combined pad covering pins 1-3, 8
+
+These are saved as:
+  webench.pretty/CSD17575Q3.kicad_mod    (M1 — high-side, 30V 60A)
+  webench.pretty/CSD17577Q3A.kicad_mod   (M2 — low-side, 30V 35A)
+
+Both packages have the same 3.3x3.3mm SON geometry.
+
+  New footprint M1: webench:CSD17575Q3
+  New footprint M2: webench:CSD17577Q3A
+
+
+FILES ADDED/MODIFIED
+--------------------
+
+Modified:
+  webench_to_kicad.py
+    - Added imports: os, re
+    - Added FootprintResolver class (~80 lines)
+      Finds KiCad library path, checks footprint existence, parses .kicad_mod
+      files to extract pad definitions, verifies pad count and pitch.
+    - Added generate_mosfet_footprint() function (~70 lines)
+      Generates a 3-pad .kicad_mod file for TI NexFET MOSFETs.
+    - Added generate_mosfet_footprints() function (~50 lines)
+      Creates CSD17575Q3.kicad_mod and CSD17577Q3A.kicad_mod in webench.pretty/
+    - Added generate_fp_lib_table() function (~10 lines)
+      Creates fp-lib-table pointing to webench.pretty/
+    - Updated footprint strings for U1, M1, M2
+    - Updated main() from [1-4/4] to [1-5/5] with new step [4/5] for footprint
+      resolution and verification
+
+Generated at runtime:
+  webench.pretty/CSD17575Q3.kicad_mod    Custom 3-pad footprint for M1
+  webench.pretty/CSD17577Q3A.kicad_mod   Custom 3-pad footprint for M2
+  fp-lib-table                            KiCad library table for webench.pretty/
+
+
+VERIFICATION
+------------
+Running "python3 webench_to_kicad.py" now produces a verification report:
+
+  [4/5] Resolving and verifying footprints...
+    U1       Package_SON:Texas_DRC0010J    OK (11 pads, verified)
+    Cin1     Capacitor_SMD:C_1210_3225...  OK
+    ...all 19 standard footprints...       OK
+    M1       webench:CSD17575Q3            OK (custom, pads: 1,2,3)
+    M2       webench:CSD17577Q3A           OK (custom, pads: 1,2,3)
+    All 22 footprints verified.
+
+Tested in KiCad 8:
+  - "Update PCB from Schematic" imports all 22 components with 0 errors
+  - M1/M2 footprints show correct 3-pad layout (Gate, Drain, Source)
+  - U1 footprint shows correct 11-pad DRC package
+
+
+CUSTOM FOOTPRINT PAD GEOMETRY
+-----------------------------
+Both CSD17575Q3 and CSD17577Q3A share the same pad layout:
+
+  Pad 1 (Gate):
+    Position: (-1.55, 0.75)mm  Size: 0.7 x 0.3mm
+    Single pad at physical pin 4 location
+
+  Pad 2 (Drain):
+    Position: (0.55, 0.0)mm   Size: 2.6 x 2.4mm
+    Large thermal pad combining pins 5-7 and exposed pad
+    Layers: F.Cu + F.Mask only (paste apertures are separate)
+    4 paste apertures in 2x2 grid for solder paste stencil
+
+  Pad 3 (Source):
+    Position: (-1.55, -0.25)mm  Size: 0.7 x 1.3mm
+    Combined pad covering pins 1-3 (pin 8 not included — connected via
+    internal routing on the PCB or copper pour)
+
+  Body: 3.3 x 3.3mm
+  Courtyard: 3.8 x 3.8mm (0.25mm margin)
+
+
+HOW FootprintResolver WORKS
+----------------------------
+1. Searches for KiCad footprint libraries:
+   - Checks env vars: KICAD8_FOOTPRINT_DIR, KICAD_FOOTPRINT_DIR, etc.
+   - Falls back to common paths: /Applications/KiCad/... (macOS),
+     /usr/share/kicad/... (Linux), C:\Program Files\KiCad\... (Windows)
+
+2. For each component, checks if footprint_str (e.g. "Package_SON:Texas_DRC0010J")
+   resolves to an actual .kicad_mod file on disk.
+
+3. For critical footprints (like U1), parses the .kicad_mod file to verify:
+   - Correct number of numbered pads
+   - Correct pitch between pads on the same side
+   - Reports pad positions and sizes
+
+4. For custom footprints (webench:*), checks that the .kicad_mod was
+   generated in webench.pretty/ and reports pad numbers.
